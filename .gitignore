@@ -1,0 +1,40 @@
+# User backups and exported records
+*.json
+*.csv
+*.pdf
+*.zip
+*.bak
+*.backup
+*.backup.*
+*.backup.html
+/backups/
+/exports/
+/user-data/
+/photos/
+/plans/
+/uploads/
+
+# User plans and photographs; preserve application artwork
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.avif
+*.heic
+*.heif
+*.bmp
+*.tif
+*.tiff
+!/icons/
+!/icons/*.png
+!/icons/*.svg
+
+# Temporary and local files
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+node_modules/

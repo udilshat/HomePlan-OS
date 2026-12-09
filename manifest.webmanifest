@@ -1,0 +1,19 @@
+{
+  "id": "./index.html",
+  "name": "HomePlan OS — Приёмка · Замеры · Ремонт",
+  "short_name": "HomePlan OS",
+  "description": "Автономное приложение для замеров, приёмки недвижимости и планирования ремонта.",
+  "lang": "ru",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#152b4b",
+  "background_color": "#f3f6fa",
+  "categories": ["utilities", "productivity"],
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

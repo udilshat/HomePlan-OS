@@ -6,7 +6,7 @@
     "test:unit": "node --test tests/unit/*.test.mjs",
     "test:browser": "playwright test",
     "test:browser:report": "playwright show-report",
-    "check": "node tests/check-inline.mjs && node --check sw.js && node --check tests/server.mjs && node --check tests/classification.mjs && node --check tests/classification-reporter.mjs && node --check tests/unit/geometry.test.mjs && node --check tests/unit/classification.test.mjs && node --check tests/browser.spec.mjs"
+    "check": "node tests/check-inline.mjs && node --check sw.js && node --check tests/server.mjs && node --check tests/classification.mjs && node --check tests/classification-reporter.mjs && node --check tests/resource-lifecycle.mjs && node --check tests/unit/geometry.test.mjs && node --check tests/unit/classification.test.mjs && node --check tests/unit/resource-lifecycle.test.mjs && node --check tests/browser.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2"

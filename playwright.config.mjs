@@ -5,6 +5,7 @@ const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.mjs',
+  forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
   workers: 1,
   reporter: [['list'], ['./tests/classification-reporter.mjs'], ['html', { outputFolder: 'playwright-report', open: 'never' }]],
@@ -18,7 +19,7 @@ export default defineConfig({
   webServer: {
     command: 'node tests/server.mjs',
     url: 'http://127.0.0.1:4173/',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 15_000,
   },
 });

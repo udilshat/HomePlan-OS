@@ -3,6 +3,7 @@ import { chromium } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withPersistentProfile } from './resource-lifecycle.mjs';
 
 const STORAGE_KEY = 'areaplan-lite-v1';
 let printedBrowserVersion = false;
@@ -61,7 +62,7 @@ test('создание объекта и помещения сохраняетс
   expect(created.rooms[0].rectangle).toMatchObject({ length: '5', width: '4' });
 });
 
-test('создание дефекта и инженерной точки сохраняет независимые записи', async ({ page }) => {
+test('создание дефекта и инженерной точки в одном объекте', async ({ page }) => {
   await openApp(page);
   await page.locator('[data-action="section"][data-section="defects"]').click();
   await page.locator('[data-action="new-defect"]').click();
@@ -133,7 +134,7 @@ test('PWA оболочка открывается повторно офлайн 
 });
 
 test('HP-001: invalid nested import is rejected without data loss and app starts again', { annotation: { type: 'known-defect', description: 'HP-001' } }, async ({ page }) => {
-  await openApp(page);
+  const pageErrors = await openApp(page);
   const previousRaw = await currentRawState(page);
   const backup = { version: 1.3, activeId: 'hp001', projects: [minimalProject('hp001', [{ id: 'bad-room', name: 'Синтетическая', shape: 'orthogonal', rectangle: { length: '', width: '', checks: ['', '', '', ''] }, lshape: { walls: [] }, walls: [null, null, null, null] }])] };
   await importJson(page, backup);
@@ -141,7 +142,8 @@ test('HP-001: invalid nested import is rejected without data loss and app starts
   await page.reload();
   const booted = await page.locator('.brand-title').isVisible().catch(() => false);
   const rawAfterAttempt = await currentRawState(page).catch(() => null);
-  if (imported && !booted) confirmKnownDefect(test.info(), 'HP-001', 'invalid nested backup replaced existing data and prevented the next application launch');
+  const expectedNestedTypeError = pageErrors.some(message => message.includes('Cannot read properties of null') && message.includes("reading 'length'"));
+  if (imported && !booted && expectedNestedTypeError) confirmKnownDefect(test.info(), 'HP-001', 'invalid nested backup replaced existing data and the next launch raised the nested-wall TypeError');
   expect(imported, 'invalid nested backup must not replace existing data').toBe(false);
   expect(rawAfterAttempt, 'previous local data must remain byte-for-byte unchanged after rejected import').toBe(previousRaw);
   await expect(page.locator('.brand-title')).toHaveText('HomePlan OS');
@@ -176,51 +178,62 @@ test('HP-012: repeated nested identifiers are rejected and prior data is retaine
 });
 
 test('HP-020: interruption after media commit keeps metadata and image content consistent', { annotation: { type: 'known-defect', description: 'HP-020' } }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'homeplan-hp020-'));
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const launchOptions = { headless: true, serviceWorkers: 'allow', ...(executablePath ? { executablePath } : {}) };
-  const context = await chromium.launchPersistentContext(userDataDir, launchOptions);
-  await context.addInitScript(() => {
-    window.__hpTestHooks = { afterMediaCommit: async () => { localStorage.setItem('__hp020_paused', 'yes'); await new Promise(() => {}); } };
-  });
-  const page = await context.newPage();
-  await openApp(page, '/__hp020__/index.html');
-  const oldBytes = [10, 20, 30, 40], newBytes = [90, 80, 70, 60];
-  const oldMeta = { id: 'same-photo', name: 'old-synthetic.png', type: 'image/png', width: 1, height: 1, original: true };
-  const oldBlob = new Blob([new Uint8Array(oldBytes)], { type: 'image/png' });
-  await page.evaluate(async ({ key, photo, bytes }) => {
-    const state = JSON.parse(localStorage.getItem(key));
-    state.projects[0].defects = [{ id: 'same-defect', description: 'Синтетический дефект', photos: [photo], history: [] }];
-    localStorage.setItem(key, JSON.stringify(state));
-    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onupgradeneeded = () => request.result.createObjectStore('plans'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-    await new Promise((resolve, reject) => { const tx = db.transaction('plans', 'readwrite'); tx.objectStore('plans').put(new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `photo:${state.projects[0].id}:${photo.id}`); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
-    db.close();
-  }, { key: STORAGE_KEY, photo: oldMeta, bytes: oldBytes });
-  await page.reload();
-  const imported = await page.evaluate(({ key, bytes }) => {
-    const state = JSON.parse(localStorage.getItem(key));
-    state.projects[0].defects[0].photos[0].name = 'new-synthetic.png';
-    state.projects[0].defects[0].photos[0].data = `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
-    return state;
-  }, { key: STORAGE_KEY, bytes: newBytes });
-  page.on('dialog', dialog => dialog.accept());
-  await page.locator('#jsonFile').setInputFiles({ name: 'hp020.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)) });
-  await page.waitForFunction(() => localStorage.getItem('__hp020_paused') === 'yes', null, { timeout: 10_000 });
-  await context.close();
+  await withPersistentProfile({
+    createProfile: () => mkdtemp(join(tmpdir(), 'homeplan-hp020-')),
+    launchContext: profile => chromium.launchPersistentContext(profile, launchOptions),
+    removeProfile: profile => rm(profile, { recursive: true, force: true }),
+  }, async ({ launch, close }) => {
+    const context = await launch();
+    await context.addInitScript(() => {
+      window.__hpTestHooks = { afterMediaCommit: async () => { localStorage.setItem('__hp020_paused', 'yes'); await new Promise(() => {}); } };
+    });
+    const page = await context.newPage();
+    await openApp(page, '/__hp020__/index.html');
+    const imageData = await page.evaluate(() => {
+      const makePng = color => {
+        const canvas = document.createElement('canvas'); canvas.width = 4; canvas.height = 4;
+        const context = canvas.getContext('2d'); context.fillStyle = color; context.fillRect(0, 0, 4, 4);
+        return canvas.toDataURL('image/png');
+      };
+      return { old: makePng('#102030'), next: makePng('#90a0b0') };
+    });
+    const oldBytes = [...Buffer.from(imageData.old.split(',')[1], 'base64')];
+    const newBytes = [...Buffer.from(imageData.next.split(',')[1], 'base64')];
+    const oldMeta = { id: 'same-photo', name: 'old-synthetic.png', type: 'image/png', width: 4, height: 4, original: true };
+    await page.evaluate(async ({ key, photo, bytes }) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.projects[0].defects = [{ id: 'same-defect', description: 'Синтетический дефект', photos: [photo], history: [] }];
+      localStorage.setItem(key, JSON.stringify(state));
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onupgradeneeded = () => request.result.createObjectStore('plans'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      await new Promise((resolve, reject) => { const tx = db.transaction('plans', 'readwrite'); tx.objectStore('plans').put(new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `photo:${state.projects[0].id}:${photo.id}`); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+      db.close();
+    }, { key: STORAGE_KEY, photo: oldMeta, bytes: oldBytes });
+    await page.reload();
+    const imported = await page.evaluate(({ key, image }) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.projects[0].defects[0].photos[0].name = 'new-synthetic.png';
+      state.projects[0].defects[0].photos[0].data = image;
+      return state;
+    }, { key: STORAGE_KEY, image: imageData.next });
+    page.on('dialog', dialog => dialog.accept());
+    await page.locator('#jsonFile').setInputFiles({ name: 'hp020.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)) });
+    await page.waitForFunction(() => localStorage.getItem('__hp020_paused') === 'yes', null, { timeout: 10_000 });
+    await close(context);
 
-  const recovered = await chromium.launchPersistentContext(userDataDir, launchOptions);
-  const reopened = await recovered.newPage();
-  await openApp(reopened, '/__hp020__/index.html');
-  const observed = await reopened.evaluate(async key => {
-    const state = JSON.parse(localStorage.getItem(key));
-    const project = state.projects[0], photo = project.defects[0].photos[0];
-    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-    const blob = await new Promise((resolve, reject) => { const request = db.transaction('plans').objectStore('plans').get(`photo:${project.id}:${photo.id}`); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-    const bytes = [...new Uint8Array(await blob.arrayBuffer())]; db.close(); return { metadataName: photo.name, bytes };
-  }, STORAGE_KEY);
-  const mismatch = observed.metadataName === 'old-synthetic.png' && JSON.stringify(observed.bytes) !== JSON.stringify(oldBytes);
-  if (mismatch) confirmKnownDefect(test.info(), 'HP-020', 'interrupted recovery paired old media metadata with newly committed image bytes');
-  expect(observed).toEqual({ metadataName: 'old-synthetic.png', bytes: oldBytes });
-  await recovered.close();
-  await rm(userDataDir, { recursive: true, force: true });
+    const recovered = await launch();
+    const reopened = await recovered.newPage();
+    await openApp(reopened, '/__hp020__/index.html');
+    const observed = await reopened.evaluate(async key => {
+      const state = JSON.parse(localStorage.getItem(key));
+      const project = state.projects[0], photo = project.defects[0].photos[0];
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const blob = await new Promise((resolve, reject) => { const request = db.transaction('plans').objectStore('plans').get(`photo:${project.id}:${photo.id}`); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const bytes = [...new Uint8Array(await blob.arrayBuffer())]; db.close(); return { metadataName: photo.name, bytes };
+    }, STORAGE_KEY);
+    const newImageWasCommitted = observed.metadataName === 'old-synthetic.png' && JSON.stringify(observed.bytes) === JSON.stringify(newBytes);
+    if (newImageWasCommitted) confirmKnownDefect(test.info(), 'HP-020', 'interrupted recovery paired old media metadata with the exact newly committed PNG bytes');
+    expect(observed).toEqual({ metadataName: 'old-synthetic.png', bytes: oldBytes });
+  });
 });

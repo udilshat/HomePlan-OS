@@ -1,14 +1,17 @@
 import { defineConfig } from '@playwright/test';
 
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.mjs',
   fullyParallel: false,
   workers: 1,
-  reporter: [['list'], ['html', { outputFolder: 'playwright-report', open: 'never' }]],
+  reporter: [['list'], ['./tests/classification-reporter.mjs'], ['html', { outputFolder: 'playwright-report', open: 'never' }]],
   use: {
     baseURL: 'http://127.0.0.1:4173/',
     browserName: 'chromium',
+    launchOptions: executablePath ? { executablePath } : {},
     serviceWorkers: 'allow',
     trace: 'retain-on-failure',
   },

@@ -21,10 +21,16 @@ createServer(async (req, res) => {
     }
     let body = await readFile(file);
     if (hookRoute && pathname === '/index.html') {
-      const token = 'await planDbPutMany(entries);try{const previous=';
-      const html = body.toString();
-      if (!html.includes(token)) throw new Error('HP-020 test hook anchor not found');
-      body = Buffer.from(html.replace(token, 'await planDbPutMany(entries);if(window.__hpTestHooks?.afterMediaCommit)await window.__hpTestHooks.afterMediaCommit();try{const previous='));
+      let html = body.toString();
+      for (const name of ['IMPORT_BEFORE_JOURNAL','IMPORT_MEDIA_COMMITTED','IMPORT_METADATA_COMMITTED','IMPORT_CONFIRMED','RECOVERY_METADATA_RESTORED','RECOVERY_COMPLETE']) {
+        const marker='// '+name;
+        if (!html.includes(marker)) throw new Error('Recovery hook anchor missing: '+name);
+        html=html.replace(marker, marker+'\n        if(window.__hpTestHooks?.point)await window.__hpTestHooks.point("'+name+'");');
+      }
+      html=html.replace('// IMPORT_MEDIA_COMMITTED', '// IMPORT_MEDIA_COMMITTED\n        if(window.__hpTestHooks?.afterMediaCommit)await window.__hpTestHooks.afterMediaCommit();');
+      html=html.replace('    render();if(expectedRaw', '    window.__hpStorage={prepareModel,importBackupV12,recoverImport};\n    render();if(expectedRaw');
+      body=Buffer.from(html);
+
     }
     res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
     res.end(body);

@@ -12,6 +12,8 @@ async function openApp(page, url = '/') {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(url);
+  await page.locator('#confirmStorageTransition, .brand-title').first().waitFor();
+  if(await page.locator('#confirmStorageTransition').isVisible())await page.locator('#confirmStorageTransition').click();
   await expect(page.locator('.brand-title')).toHaveText('HomePlan OS');
   const version = page.context().browser()?.version();
   if (version && !printedBrowserVersion) {
@@ -35,11 +37,6 @@ async function importJson(page, data) {
 
 async function currentRawState(page) {
   return page.evaluate(key => localStorage.getItem(key), STORAGE_KEY);
-}
-
-function confirmKnownDefect(testInfo, id, proof) {
-  testInfo.annotations.push({ type: 'known-defect-confirmed', description: proof });
-  test.fail(true, `${id}: ${proof}`);
 }
 
 test('создание объекта и помещения сохраняется после перезапуска', async ({ page }) => {
@@ -114,7 +111,7 @@ test('синтетическая фотография записывается �
   const media = await page.evaluate(async key => {
     const state = JSON.parse(localStorage.getItem(key));
     const project = state.projects[0], photo = project.defects[0].photos[0];
-    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 2); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
     const blob = await new Promise((resolve, reject) => { const request = db.transaction('plans').objectStore('plans').get(`photo:${project.id}:${photo.id}`); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
     db.close();
     return { photo, blobType: blob?.type, size: blob?.size };
@@ -133,35 +130,32 @@ test('PWA оболочка открывается повторно офлайн 
   await expect(page.locator('h1.project-title')).toHaveText('Моя квартира');
 });
 
-test('HP-001: invalid nested import is rejected without data loss and app starts again', { annotation: { type: 'known-defect', description: 'HP-001' } }, async ({ page }) => {
+test('HP-001: invalid nested import is rejected without data loss and app starts again', async ({ page }) => {
   const pageErrors = await openApp(page);
   const previousRaw = await currentRawState(page);
   const backup = { version: 1.3, activeId: 'hp001', projects: [minimalProject('hp001', [{ id: 'bad-room', name: 'Синтетическая', shape: 'orthogonal', rectangle: { length: '', width: '', checks: ['', '', '', ''] }, lshape: { walls: [] }, walls: [null, null, null, null] }])] };
   await importJson(page, backup);
   const imported = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).projects.some(project => project.id === 'hp001'), STORAGE_KEY);
   await page.reload();
-  const booted = await page.locator('.brand-title').isVisible().catch(() => false);
   const rawAfterAttempt = await currentRawState(page).catch(() => null);
-  const expectedNestedTypeError = pageErrors.some(message => message.includes('Cannot read properties of null') && message.includes("reading 'length'"));
-  if (imported && !booted && expectedNestedTypeError) confirmKnownDefect(test.info(), 'HP-001', 'invalid nested backup replaced existing data and the next launch raised the nested-wall TypeError');
+  expect(pageErrors).toEqual([]);
   expect(imported, 'invalid nested backup must not replace existing data').toBe(false);
   expect(rawAfterAttempt, 'previous local data must remain byte-for-byte unchanged after rejected import').toBe(previousRaw);
   await expect(page.locator('.brand-title')).toHaveText('HomePlan OS');
 });
 
-test('HP-012: unsupported schema version is rejected and prior data is retained', { annotation: { type: 'known-defect', description: 'HP-012' } }, async ({ page }) => {
+test('HP-012: unsupported schema version is rejected and prior data is retained', async ({ page }) => {
   await openApp(page);
   const previousRaw = await currentRawState(page);
   await importJson(page, { version: 999, activeId: 'hp012-version', projects: [minimalProject('hp012-version')] });
   const accepted = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).projects.some(project => project.id === 'hp012-version'), STORAGE_KEY);
-  if (accepted) confirmKnownDefect(test.info(), 'HP-012', 'unsupported backup schema version was accepted');
   expect(accepted, 'unsupported backup version must be rejected').toBe(false);
   expect(await currentRawState(page)).toBe(previousRaw);
   await page.reload();
   await expect(page.locator('.brand-title')).toHaveText('HomePlan OS');
 });
 
-test('HP-012: repeated nested identifiers are rejected and prior data is retained', { annotation: { type: 'known-defect', description: 'HP-012' } }, async ({ page }) => {
+test('HP-012: repeated nested identifiers are rejected and prior data is retained', async ({ page }) => {
   await openApp(page);
   const previousRaw = await currentRawState(page);
   const rooms = [
@@ -170,14 +164,13 @@ test('HP-012: repeated nested identifiers are rejected and prior data is retaine
   ];
   await importJson(page, { version: 1.3, activeId: 'hp012-ids', projects: [minimalProject('hp012-ids', rooms)] });
   const duplicated = await page.evaluate(key => { const state = JSON.parse(localStorage.getItem(key)); const rooms = state.projects.find(project => project.id === 'hp012-ids')?.rooms || []; return rooms.length === 2 && rooms[0].id === rooms[1].id; }, STORAGE_KEY);
-  if (duplicated) confirmKnownDefect(test.info(), 'HP-012', 'repeated nested room identifiers were accepted');
   expect(duplicated, 'duplicate nested identifiers must be rejected').toBe(false);
   expect(await currentRawState(page)).toBe(previousRaw);
   await page.reload();
   await expect(page.locator('.brand-title')).toHaveText('HomePlan OS');
 });
 
-test('HP-020: interruption after media commit keeps metadata and image content consistent', { annotation: { type: 'known-defect', description: 'HP-020' } }, async () => {
+test('HP-020: interruption after media commit keeps metadata and image content consistent', async () => {
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const launchOptions = { headless: true, serviceWorkers: 'allow', ...(executablePath ? { executablePath } : {}) };
   await withPersistentProfile({
@@ -206,7 +199,7 @@ test('HP-020: interruption after media commit keeps metadata and image content c
       const state = JSON.parse(localStorage.getItem(key));
       state.projects[0].defects = [{ id: 'same-defect', description: 'Синтетический дефект', photos: [photo], history: [] }];
       localStorage.setItem(key, JSON.stringify(state));
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onupgradeneeded = () => request.result.createObjectStore('plans'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 2); request.onupgradeneeded = () => request.result.createObjectStore('plans'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       await new Promise((resolve, reject) => { const tx = db.transaction('plans', 'readwrite'); tx.objectStore('plans').put(new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `photo:${state.projects[0].id}:${photo.id}`); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
       db.close();
     }, { key: STORAGE_KEY, photo: oldMeta, bytes: oldBytes });
@@ -228,12 +221,10 @@ test('HP-020: interruption after media commit keeps metadata and image content c
     const observed = await reopened.evaluate(async key => {
       const state = JSON.parse(localStorage.getItem(key));
       const project = state.projects[0], photo = project.defects[0].photos[0];
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open('areaplan-lite-v1', 2); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const blob = await new Promise((resolve, reject) => { const request = db.transaction('plans').objectStore('plans').get(`photo:${project.id}:${photo.id}`); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const bytes = [...new Uint8Array(await blob.arrayBuffer())]; db.close(); return { metadataName: photo.name, bytes };
     }, STORAGE_KEY);
-    const newImageWasCommitted = observed.metadataName === 'old-synthetic.png' && JSON.stringify(observed.bytes) === JSON.stringify(newBytes);
-    if (newImageWasCommitted) confirmKnownDefect(test.info(), 'HP-020', 'interrupted recovery paired old media metadata with the exact newly committed PNG bytes');
     expect(observed).toEqual({ metadataName: 'old-synthetic.png', bytes: oldBytes });
   });
 });
